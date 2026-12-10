@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Rift Runner: Neon Depths</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, Segoe UI, sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse at 50% 0%, #18204a, #070914 70%); color: #f5f3ff; display: flex; justify-content: center; padding: 20px; }
+  main { width: min(1100px, 100%); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+  h1 { margin: 0; font-size: clamp(20px, 4vw, 32px); letter-spacing: .1em; text-shadow: 0 0 20px #a855f7; }
+  .tag { color: #9da8d9; font-size: 12px; letter-spacing: .14em; }
+  #stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .pill { padding: 7px 12px; border: 1px solid #41466d; border-radius: 999px; background: #11162ddd; color: #dbe2ff; font-size: 13px; }
+  #gamebox { position: relative; overflow: hidden; border: 1px solid #6563a6; border-radius: 14px; box-shadow: 0 0 35px #6d28d944, 0 18px 60px #0009; background: #070914; }
+  canvas { display: block; width: 100%; aspect-ratio: 16 / 9; }
+  #overlay { position: absolute; inset: 0; display: grid; place-items: center; padding: 18px; background: linear-gradient(120deg,#090b1de8,#171238dc); text-align: center; }
+  #panel { max-width: 630px; }
+  #panel h2 { font-size: clamp(27px, 6vw, 52px); margin: 0 0 8px; color: #f4caff; text-shadow: 0 0 24px #d946ef; }
+  #panel p { color: #c4c9e8; line-height: 1.6; }
+  button { cursor: pointer; border: 1px solid #f0abfc; border-radius: 9px; color: white; background: linear-gradient(120deg,#7c3aed,#c026d3); padding: 12px 20px; font-weight: 750; font-size: 15px; box-shadow: 0 0 22px #a855f755; }
+  button:hover { filter: brightness(1.18); transform: translateY(-1px); }
+  #coopButton { margin-left: 8px; background: linear-gradient(120deg,#1d4ed8,#0891b2); border-color: #67e8f9; }
+  #help { color: #aeb8df; font-size: 13px; line-height: 1.6; margin: 10px 2px 0; }
+  .accent { color: #f0abfc; }
+  @media (max-width: 600px) { body { padding: 9px; } header { align-items: flex-start; flex-direction: column; } #gamebox { border-radius: 9px; } .pill { font-size: 11px; padding: 6px 9px; } }
+</style>
+</head>
+<body>
+<main>
+  <header><div><h1>RIFT RUNNER</h1><div class="tag">NEON DEPTHS · PROCEDURAL 3D DUNGEON</div></div><div class="tag">A browser game · no downloads</div></header>
+  <div id="stats"><span class="pill" id="stageStat">REALM 001</span><span class="pill" id="hpStat">P1 ♥ 100</span><span class="pill" id="enemyStat">WRAITHS 0</span><span class="pill" id="shardStat">SHARDS 0</span><span class="pill" id="modeStat">SOLO</span></div>
+  <div id="gamebox"><canvas id="screen" width="960" height="540" aria-label="Rift Runner 3D game"></canvas><div id="overlay"><div id="panel"><h2>ENTER THE RIFT</h2><p>Explore a shifting neon labyrinth, smash wraiths, collect shards, and find the portal. Every realm is a fresh maze.</p><p><span class="accent">Solo:</span> W/S move · A/D turn · F attack · Q potion<br><span class="accent">Local co-op:</span> Player 1 uses WASD/F/Q · Player 2 uses ↑/↓ to move, ←/→ to turn, Enter to attack, Shift for potion.</p><button id="startButton">START SOLO</button><button id="coopButton">START LOCAL CO-OP</button><p class="tag">Local co-op shares one keyboard. Online matchmaking is not included.</p></div></div></div>
+  <div id="help">Tip: face a wraith and attack when it gets close. Collect glowing shards, use potions before you fall, and step into the cyan portal to advance. Press <b>Esc</b> to pause.</div>
+</main>
+<script>
+(function () {
+  "use strict";
+  var canvas = document.getElementById("screen");
+  var ctx = canvas.getContext("2d");
+  var overlay = document.getElementById("overlay");
+  var keys = Object.create(null);
+  var W = 17, H = 13, FOV = Math.PI / 3, gameOn = false, paused = false;
+  var coOp = false, stage = 1, shards = 0, map = [], enemies = [], drops = [], portal = { x: 15.5, y: 11.5 };
+  var players = [], lastTime = 0, zBuffer = [], flash = 0, shake = 0;
+  var palette = ["#26306d", "#173e63", "#45245f", "#174b57", "#3b285e"];
+  function newPlayer(x, y, angle, color, controls) {
+    return { x:x, y:y, angle:angle, hp:100, maxHp:100, potions:2, color:color, controls:controls, cooldown:0, hurt:0, alive:true };
+  }
+  function makeStage() {
+    map = [];
+    for (var y=0; y<H; y++) {
+      map[y] = [];
+      for (var x=0; x<W; x++) map[y][x] = (x===0 || y===0 || x===W-1 || y===H-1 || Math.random()<0.19) ? 1 : 0;
+    }
+    // Guarantee a winding, walkable route to every portal.
+    for (var x1=1; x1<W-2; x1++) map[1][x1]=0;
+    for (var y1=1; y1<H-2; y1++) map[y1][W-3]=0;
+    for (var x2=2; x2<5; x2++) map[2][x2]=0;
+    for (var y2=1; y2<4; y2++) map[y2][3]=0;
+    portal={x:W-1.5,y:H-1.5}; map[H-2][W-2]=0;
+    enemies=[]; drops=[];
+    var count=Math.min(4+Math.floor(stage/2),13);
+    for (var i=0;i<count;i++) {
+      var ex,ey,tries=0;
+      do { ex=1+Math.random()*(W-2); ey=1+Math.random()*(H-2); tries++; }
+      while ((map[Math.floor(ey)][Math.floor(ex)] || (ex<5 && ey<4) || Math.hypot(ex-portal.x,ey-portal.y)<2 || enemies.some(function(e){return Math.hypot(e.x-ex,e.y-ey)<1.2;})) && tries<300);
+      if (tries<300) enemies.push({x:ex,y:ey,hp:stage%5===0 && i===0?70:24+stage*2,max:stage%5===0 && i===0?70:24+stage*2,boss:stage%5===0 && i===0,attack:Math.random(),phase:Math.random()*6});
+    }
+    if (!players.length) players=[newPlayer(1.5,1.5,0,"#56e8ff",0),newPlayer(3.5,1.5,0,"#ff74dc",1)];
+    else {
+      players[0].x=1.5;players[0].y=1.5;players[0].angle=0;players[0].hp=Math.min(players[0].maxHp,players[0].hp+20);players[0].alive=true;
+      players[1].x=3.5;players[1].y=1.5;players[1].angle=0;players[1].hp=Math.min(players[1].maxHp,players[1].hp+20);players[1].alive=true;
+    }
+    updateStats();
+  }
+  function solid(x,y) { return x<0 || y<0 || x>=W || y>=H || map[Math.floor(y)][Math.floor(x)]!==0; }
+  function collides(x,y,r) {
+    return solid(x-r,y-r)||solid(x+r,y-r)||solid(x-r,y+r)||solid(x+r,y+r);
+  }
+  function movePlayer(p,forward,turn,dt) {
+    p.angle=(p.angle+turn*2.35*dt)%(Math.PI*2);
+    var speed=2.5*dt*forward;
+    var nx=p.x+Math.cos(p.angle)*speed, ny=p.y+Math.sin(p.angle)*speed;
+    if(!collides(nx,p.y,.2))p.x=nx;
+    if(!collides(p.x,ny,.2))p.y=ny;
+  }
+  function nearestLiving(x,y) {
+    var best=null,dist=Infinity;
+    players.forEach(function(p){if(p.alive){var d=Math.hypot(p.x-x,p.y-y);if(d<dist){dist=d;best=p;}}});
+    return best;
+  }
+  function attack(p) {
+    if(p.cooldown>0)return;
+    p.cooldown=.42; var target=null, best=1.45;
+    enemies.forEach(function(e){
+      var dx=e.x-p.x,dy=e.y-p.y,d=Math.hypot(dx,dy);
+      var a=Math.atan2(dy,dx)-p.angle; while(a>Math.PI)a-=Math.PI*2;while(a< -Math.PI)a+=Math.PI*2;
+      if(d<best && Math.abs(a)<.62){best=d;target=e;}
+    });
+    if(target){target.hp-=22+Math.floor(stage/3);flash=.13;shake=.11;
+      if(target.hp<=0){enemies.splice(enemies.indexOf(target),1);shards+=target.boss?5:1;if(Math.random()<.24)drops.push({x:target.x,y:target.y,type:"potion",phase:0});}
+    } else {flash=.06;}
+    updateStats();
+  }
+  function usePotion(p) { if(p.potions>0 && p.hp<p.maxHp){p.potions--;p.hp=Math.min(p.maxHp,p.hp+42);updateStats();} }
+  function update(dt) {
+    if(!gameOn||paused)return;
+    dt=Math.min(dt,.045); flash=Math.max(0,flash-dt);shake=Math.max(0,shake-dt);
+    players.forEach(function(p,i){
+      if(!p.alive)return;p.cooldown=Math.max(0,p.cooldown-dt);p.hurt=Math.max(0,p.hurt-dt);
+      var forward=0,turn=0;
+      if(i===0){forward=(keys.KeyW?1:0)-(keys.KeyS?1:0);turn=(keys.KeyD?1:0)-(keys.KeyA?1:0);if(keys.KeyF)attack(p);if(keys.KeyQ){usePotion(p);keys.KeyQ=false;}}
+      else if(coOp){forward=(keys.ArrowUp?1:0)-(keys.ArrowDown?1:0);turn=(keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0);if(keys.Enter)attack(p);if(keys.ShiftLeft||keys.ShiftRight){usePotion(p);keys.ShiftLeft=false;keys.ShiftRight=false;}}
+      movePlayer(p,forward,turn,dt);
+      if(Math.hypot(p.x-portal.x,p.y-portal.y)<.58 && enemies.length===0){stage++;makeStage();}
+    });
+    enemies.forEach(function(e){
+      e.phase+=dt*3;e.attack-=dt;
+      var target=nearestLiving(e.x,e.y);if(!target)return;
+      var dx=target.x-e.x,dy=target.y-e.y,d=Math.hypot(dx,dy);
+      if(d>0.62){var speed=(e.boss?.5:.72)*dt;var nx=e.x+dx/d*speed,ny=e.y+dy/d*speed;
+        if(!solid(nx,e.y,.22))e.x=nx;if(!solid(e.x,ny,.22))e.y=ny;
+      } else if(e.attack<=0){target.hp-=e.boss?13:7;target.hurt=.28;e.attack=e.boss?1.0:1.35;shake=.15;if(target.hp<=0){target.hp=0;target.alive=false;}updateStats();}
+    });
+    drops.forEach(function(d){d.phase+=dt;players.forEach(function(p){if(p.alive&&Math.hypot(p.x-d.x,p.y-d.y)<.5){if(d.type==="potion")p.potions++;d.collected=true;}});});
+    drops=drops.filter(function(d){return !d.collected;});
+    if(players.every(function(p){return !p.alive;})){gameOn=false;showOverlay("THE RIFT CLAIMS YOU","Your run reached realm "+String(stage).padStart(3,"0")+" and gathered "+shards+" shards.","PLAY AGAIN");}
+    updateStats();
+  }
+  function wallAt(x,y){return solid(x,y);}
+  function castRay(px,py,angle) {
+    var rx=Math.cos(angle),ry=Math.sin(angle),mx=Math.floor(px),my=Math.floor(py);
+    var ddx=Math.abs(1/(rx||.000001)),ddy=Math.abs(1/(ry||.000001));
+    var sx=rx<0?-1:1,sy=ry<0?-1:1;
+    var sideX=(rx<0?px-mx:mx+1-px)*ddx,sideY=(ry<0?py-my:my+1-py)*ddy,side=0,steps=0;
+    while(steps++<48){if(sideX<sideY){sideX+=ddx;mx+=sx;side=0;}else{sideY+=ddy;my+=sy;side=1;}if(wallAt(mx+.001,my+.001))break;}
+    var dist=side===0?(mx-px+(1-sx)/2)/(rx||.000001):(my-py+(1-sy)/2)/(ry||.000001);
+    dist=Math.max(.04,Math.abs(dist));
+    var wallX=side===0?py+dist*ry:px+dist*rx;wallX-=Math.floor(wallX);
+    return {dist:dist,side:side,wallX:wallX,mx:mx,my:my};
+  }
+  function drawWallScene(view,p,viewW,viewH) {
+    var horizon=viewH*.50;
+    var sky=ctx.createLinearGradient(0,0,0,horizon);sky.addColorStop(0,"#080a20");sky.addColorStop(1,"#222052");ctx.fillStyle=sky;ctx.fillRect(view.x,view.y,viewW,horizon);
+    var floor=ctx.createLinearGradient(0,horizon,0,viewH);floor.addColorStop(0,"#19132f");floor.addColorStop(1,"#050710");ctx.fillStyle=floor;ctx.fillRect(view.x,view.y+horizon,viewW,viewH-horizon);
+    var step=2,rayCount=Math.ceil(viewW/step);zBuffer=[];
+    for(var r=0;r<rayCount;r++){
+      var cameraX=2*r/rayCount-1,rayAngle=p.angle+Math.atan(cameraX*Math.tan(FOV/2));
+      var hit=castRay(p.x,p.y,rayAngle);var corrected=hit.dist*Math.cos(rayAngle-p.angle);zBuffer[r]=corrected;
+      var wallH=Math.min(viewH*2,viewH/(corrected||.001));var top=horizon-wallH/2;
+      var shade=Math.max(.18,1-corrected/11)*(hit.side===1?.72:1);var base=palette[(hit.mx*3+hit.my*7)%palette.length];
+      var stripe=(Math.floor(hit.wallX*8)%2===0)?1:.77;
+      ctx.fillStyle=shadeColor(base,shade*stripe);ctx.fillRect(view.x+r*step,view.y+top,step+1,wallH);
+      if(Math.floor(hit.wallX*8)%4===0){ctx.fillStyle="rgba(210,190,255,"+(shade*.12)+")";ctx.fillRect(view.x+r*step,view.y+top,1,wallH);}
+      if(wallH>12){ctx.fillStyle="rgba(130,230,255,"+(Math.max(0,.16-corrected*.012))+ ")";ctx.fillRect(view.x+r*step,view.y+top,step,2);}
+    }
+    // Subtle glowing floor grid gives depth and motion cues.
+    ctx.save();ctx.globalAlpha=.16;ctx.strokeStyle="#7162ca";ctx.lineWidth=1;
+    for(var gy=0;gy<7;gy++){var yy=horizon+Math.pow((gy+1)/7,2)*(viewH-horizon);ctx.beginPath();ctx.moveTo(view.x,view.y+yy);ctx.lineTo(view.x+viewW,view.y+yy);ctx.stroke();}
+    ctx.restore();
+  }
+  function shadeColor(hex,amount) {
+    var n=parseInt(hex.slice(1),16),r=Math.floor(((n>>16)&255)*amount),g=Math.floor(((n>>8)&255)*amount),b=Math.floor((n&255)*amount);
+    return "rgb("+r+","+g+","+b+")";
+  }
+  function drawBillboard(view,p,obj,kind,viewW,viewH) {
+    var dx=obj.x-p.x,dy=obj.y-p.y,dist=Math.hypot(dx,dy),angle=Math.atan2(dy,dx)-p.angle;
+    while(angle>Math.PI)angle-=Math.PI*2;while(angle< -Math.PI)angle+=Math.PI*2;
+    if(Math.abs(angle)>FOV*.72||dist<.18)return;
+    var screenX=view.x+viewW*(.5+Math.tan(angle)/(2*Math.tan(FOV/2)));
+    var size=Math.min(viewH*1.7,viewH/(dist||.01)*(kind==="portal"?.8:kind==="boss"?1.05:.66));
+    var top=view.y+viewH*.5-size*.52;var column=Math.floor((screenX-view.x)/2);
+    if(column>=0&&column<zBuffer.length&&dist>zBuffer[column]+.15)return;
+    ctx.save();
+    if(kind==="wraith"||kind==="boss"){
+      var glow=ctx.createRadialGradient(screenX,top+size*.48,size*.04,screenX,top+size*.48,size*.58);
+      glow.addColorStop(0,kind==="boss"?"#fff1ff":"#d8ffff");glow.addColorStop(.18,kind==="boss"?"#ff4dde":"#5ffaff");glow.addColorStop(1,"rgba(82,35,185,0)");
+      ctx.fillStyle=glow;ctx.beginPath();ctx.ellipse(screenX,top+size*.52,size*.48,size*.55,0,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle=kind==="boss"?"#7f1d73":"#155e75";ctx.beginPath();ctx.ellipse(screenX,top+size*.52,size*.24,size*.33,0,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(screenX-size*.08,top+size*.45,size*.035,0,Math.PI*2);ctx.arc(screenX+size*.08,top+size*.45,size*.035,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle="#190c2b";ctx.fillRect(screenX-size*.3,top+size*.12,size*.6,4);ctx.fillStyle=kind==="boss"?"#ff3eae":"#61f5ff";ctx.fillRect(screenX-size*.3,top+size*.12,size*.6*Math.max(0,obj.hp/obj.max),4);
+    } else if(kind==="portal"){
+      var pulse=.85+Math.sin(Date.now()/210)*.12;
+      ctx.strokeStyle="#45f7ff";ctx.shadowColor="#29eaff";ctx.shadowBlur=25;ctx.lineWidth=Math.max(2,size*.035);
+      ctx.beginPath();ctx.ellipse(screenX,top+size*.55,size*.25*pulse,size*.5*pulse,0,0,Math.PI*2);ctx.stroke();
+      ctx.strokeStyle="#cf82ff";ctx.beginPath();ctx.ellipse(screenX,top+size*.55,size*.17,size*.39,0,0,Math.PI*2);ctx.stroke();
+      ctx.fillStyle="#4deaff22";ctx.beginPath();ctx.ellipse(screenX,top+size*.55,size*.18,size*.4,0,0,Math.PI*2);ctx.fill();
+    } else if(kind==="potion"){
+      ctx.shadowColor="#6bff8f";ctx.shadowBlur=16;ctx.fillStyle="#66ff9c";ctx.beginPath();ctx.roundRect(screenX-size*.12,top+size*.34,size*.24,size*.34,5);ctx.fill();ctx.fillStyle="#d6ffe2";ctx.fillRect(screenX-size*.07,top+size*.27,size*.14,size*.08);
+    }
+    ctx.restore();
+  }
+  function drawPlayerView(p,index,x,y,w,h) {
+    var view={x:x,y:y};drawWallScene(view,p,w,h);
+    var objects=[];
+    enemies.forEach(function(e){objects.push({obj:e,kind:e.boss?"boss":"wraith"});});
+    drops.forEach(function(d){objects.push({obj:d,kind:"potion"});});
+    if(enemies.length===0)objects.push({obj:portal,kind:"portal"});
+    objects.sort(function(a,b){return Math.hypot(b.obj.x-p.x,b.obj.y-p.y)-Math.hypot(a.obj.x-p.x,a.obj.y-p.y);});
+    objects.forEach(function(o){drawBillboard(view,p,o.obj,o.kind,w,h);});
+    // Weapon silhouette and reticle.
+    var cx=x+w/2,cy=y+h*.78;
+    ctx.save();ctx.fillStyle=p.hurt>0?"#ff465f":"#554080";ctx.shadowColor=p.hurt>0?"#ff365e":"#b655ff";ctx.shadowBlur=18;
+    ctx.beginPath();ctx.moveTo(cx-w*.09,y+h);ctx.lineTo(cx-w*.075,cy+h*.12);ctx.lineTo(cx,cy-h*.04);ctx.lineTo(cx+w*.075,cy+h*.12);ctx.lineTo(cx+w*.1,y+h);ctx.closePath();ctx.fill();
+    ctx.strokeStyle="#f5c7ff";ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(cx-7,cy);ctx.lineTo(cx-2,cy);ctx.moveTo(cx+2,cy);ctx.lineTo(cx+7,cy);ctx.moveTo(cx,cy-7);ctx.lineTo(cx,cy-2);ctx.moveTo(cx,cy+2);ctx.lineTo(cx,cy+7);ctx.stroke();ctx.restore();
+    ctx.fillStyle="#e8edff";ctx.font="bold 13px system-ui";ctx.fillText("P"+(index+1)+"  ♥ "+p.hp+"  ✚ "+p.potions,x+12,y+22);
+    if(p.hurt>0){ctx.fillStyle="rgba(255,30,60,"+(p.hurt*.55)+")";ctx.fillRect(x,y,w,h);}
+  }
+  function render() {
+    var w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);
+    if(coOp){drawPlayerView(players[0],0,0,0,w/2,h);drawPlayerView(players[1],1,w/2,0,w/2,h);ctx.fillStyle="#eeb7ff";ctx.fillRect(w/2-1,0,2,h);}
+    else drawPlayerView(players[0],0,0,0,w,h);
+    if(flash>0){ctx.fillStyle="rgba(255,235,255,"+(flash*.7)+")";ctx.fillRect(0,0,w,h);}
+    if(paused){ctx.fillStyle="#070914bb";ctx.fillRect(0,0,w,h);ctx.fillStyle="#fff";ctx.font="bold 40px system-ui";ctx.textAlign="center";ctx.fillText("PAUSED",w/2,h/2);ctx.textAlign="left";}
+  }
+  function updateStats() {
+    document.getElementById("stageStat").textContent="REALM "+String(stage).padStart(3,"0")+(stage%5===0?" · TITAN":"");
+    document.getElementById("hpStat").textContent=coOp?"P1 ♥ "+players[0].hp+" · P2 ♥ "+players[1].hp:"P1 ♥ "+players[0].hp+" · ✚ "+players[0].potions;
+    document.getElementById("enemyStat").textContent="WRAITHS "+enemies.length;
+    document.getElementById("shardStat").textContent="SHARDS "+shards;
+    document.getElementById("modeStat").textContent=coOp?"LOCAL CO-OP":"SOLO";
+  }
+  function showOverlay(title,description,buttonText) {
+    overlay.style.display="grid";
+    document.getElementById("panel").innerHTML='<h2>'+title+'</h2><p>'+description+'</p><button id="againButton">'+buttonText+'</button><p class="tag">W/S move · A/D turn · F attack · Q potion · Esc pause</p>';
+    document.getElementById("againButton").onclick=function(){startGame(coOp);};
+  }
+  function startGame(two) {
+    coOp=two;stage=1;shards=0;players=[];makeStage();gameOn=true;paused=false;overlay.style.display="none";lastTime=performance.now();updateStats();
+  }
+  document.getElementById("startButton").onclick=function(){startGame(false);};
+  document.getElementById("coopButton").onclick=function(){startGame(true);};
+  window.addEventListener("keydown",function(e){
+    if(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].indexOf(e.key)>-1)e.preventDefault();
+    if(e.code==="Escape"&&gameOn){paused=!paused;}
+    keys[e.code]=true;
+  });
+  window.addEventListener("keyup",function(e){keys[e.code]=false;});
+  window.addEventListener("blur",function(){keys=Object.create(null);});
+  function loop(now){var dt=(now-lastTime)/1000;lastTime=now;update(dt);render();requestAnimationFrame(loop);}
+  makeStage();updateStats();requestAnimationFrame(loop);
+}());
+</script>
+</body>
+</html>
